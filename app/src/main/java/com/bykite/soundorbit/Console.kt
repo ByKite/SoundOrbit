@@ -217,7 +217,8 @@ fun Library(s:Studio,modifier:Modifier,onClose:()->Unit,onReturn:()->Unit) {
     Column(modifier.panel().padding(25.dp),verticalArrangement=Arrangement.SpaceBetween) {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
             Label("作品匣   /   本机",white,25,true)
-            Label(s.message,quiet,16)
+            Label(s.message,quiet,16,modifier=Modifier.width(360.dp))
+            Key("导出 WAV",true,mint,s.ready) { confirm=""; s.export() }
             if(OrbitWindows.stageId==null) Key("打开乐器",true,onTap=onReturn) else Key("收起",onTap=onClose)
         }
         for(i in 0..3) {
@@ -240,7 +241,6 @@ fun Library(s:Studio,modifier:Modifier,onClose:()->Unit,onReturn:()->Unit) {
                 if(confirm=="clear") { s.reset(); confirm="" } else confirm="clear"
             }
             Label("导出当前混音，含所用录音  ·  Music/SoundOrbit",quiet,16)
-            Key("导出 WAV",true,mint,s.ready) { confirm=""; s.export() }
         }
     }
 }

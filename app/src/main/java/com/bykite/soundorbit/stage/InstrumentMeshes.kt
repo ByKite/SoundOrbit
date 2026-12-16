@@ -137,25 +137,25 @@ internal fun orbit(i: Int, t: Float, scale: Float = 1f): Vector3 {
 }
 
 internal fun dial(i: Int): MeshModel = Surface().apply {
-    wire(112, .00113f, 6) { orbit(i, it) }
+    wire(112, .00185f, 6) { orbit(i, it) }
     for (step in 0 until 48) {
         val mark = if (step % 6 == 0) .043f else .018f
-        wire(1, .00084f, 4) { orbit(i, step / 48f, 1f + (it - .5f) * 2f * mark) }
+        wire(1, .00118f, 4) { orbit(i, step / 48f, 1f + (it - .5f) * 2f * mark) }
     }
 }.model()
 
 internal fun pathWire(score: Score, loop: Loop?): MeshModel = Surface().apply {
     val points = List(113) { score.route(it / 112f).world() }
-    wire(112, .00125f) { points[(it * 112).roundToInt()] }
+    wire(112, .0021f) { points[(it * 112).roundToInt()] }
     val band = loop?.bands?.get(score.call)
     for (k in -1..1 step 2) {
-        wire(112, .00086f) { t ->
+        wire(112, .00132f) { t ->
             val p = points[(t * 112).roundToInt()]
             val step = (t * 8).toInt().coerceAtMost(7)
             val sample = (t * score.frames / (8 * 480)).toInt() * 3
             val strength = if (band != null && sample + 2 < band.size)
                 maxOf(band[sample], band[sample + 1], band[sample + 2]) else score.hits[step]
-            val h = strength * .021f * sin(PI * t).toFloat()
+            val h = strength * .034f * sin(PI * t).toFloat()
             Vector3(p.x, p.y + k * h * sin(TAU * 10 * t), p.z + k * h * cos(TAU * 10 * t))
         }
     }

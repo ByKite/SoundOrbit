@@ -29,6 +29,8 @@ import kotlinx.coroutines.delay
 import kotlin.math.*
 
 private const val TAG = "OrbitStage"
+private const val INSTRUMENT_SCALE = 1.17f
+private val center = Vector3(0f,-.055f,.158f)
 private fun uniform(s: Float) = Vector3(s, s, s)
 private fun rgb(r: Float, g: Float, b: Float) = Color4(r, g, b, 1f)
 private val amber = rgb(1f, .55f, .18f)
@@ -158,6 +160,7 @@ private class OrbitScene(private val studio: Studio) {
         var mid: Float = 0f,
         var high: Float = 0f,
         var pulse: Float = 0f,
+        var showAccent: Boolean = false,
     )
 
     fun create(content: SpatialViewContent) {
@@ -171,15 +174,16 @@ private class OrbitScene(private val studio: Studio) {
             .components.set(DirectionalLightComponent(rgb(.78f, .92f, 1f), 1.14f, false))
         add(position = Vector3(.38f, .44f, -.46f))
             .components.set(PointLightComponent(rgb(.87f, .96f, 1f), .88f, 1.8f))
-        val brass = ceramic(rgb(.88f, .41f, .12f), .79f, .29f, rgb(.071f, .021f, .004f))
-        val china = ceramic(rgb(.96f, .84f, .74f), .06f, .39f, rgb(.072f, .057f, .042f))
+        val brass = ceramic(rgb(.98f, .59f, .23f), .58f, .21f, rgb(.13f, .042f, .009f))
+        val china = ceramic(rgb(.98f, .88f, .81f), .15f, .23f, rgb(.15f, .13f, .11f))
         val glass = ceramic(rgb(.19f, .68f, .75f), .29f, .12f, rgb(.012f, .11f, .15f), .37f)
         val frost = ceramic(rgb(.8f, .98f, 1f), .3f, .18f, rgb(.36f, .55f, .57f))
         val bead = MeshResource.createSphere(.01f).keep()
         val hot = luminous(rgb(1f, .96f, .86f))
         val score = studio.score
+        val instrument = add(position = center, size = INSTRUMENT_SCALE)
         for (i in 0..2) {
-            val home = add(position = score.positions[i].world()).apply { pickable(.094f) }
+            val home = add(parent = instrument, position = score.positions[i].world()).apply { pickable(.094f) }
             val body = add(parent = home)
             val wave = when (i) {
                 0 -> {
@@ -208,13 +212,13 @@ private class OrbitScene(private val studio: Studio) {
             val pearls = List(8) { step -> add(ModelEntity(bead, note), home, orbit(i, step / 8f)) }
             val head = add(ModelEntity(bead, hot), home)
             stars.add(Star(home, body, ring, head, pearls, wave, accent))
-            voices.add(add(position = score.positions[i].world()))
+            voices.add(add(parent = instrument, position = score.positions[i].world()))
         }
-        repeat(8) { pins.add(add().apply { pickable(.021f) }) }
+        repeat(8) { pins.add(add(parent = instrument).apply { pickable(.021f) }) }
         tint = luminous(mint)
         curve = mesh(pathWire(score, studio.loop))
-        thread = add(ModelEntity(curve, tint))
-        repeat(9) { sparks.add(add(ModelEntity(bead, if (it == 0) hot else tint))) }
+        thread = add(ModelEntity(curve, tint), instrument)
+        repeat(9) { sparks.add(add(ModelEntity(bead, if (it == 0) hot else tint), instrument)) }
         render()
         owner = binding
         studio.audio.attach(voices.toList())
@@ -238,7 +242,7 @@ private class OrbitScene(private val studio: Studio) {
             star.ring.setBaseColor(when {
                 !active -> rgb(.27f, .26f, .25f)
                 i == studio.selected -> palette[i]
-                else -> rgb(.85f, .63f, .43f)
+                else -> palette[i]
             })
             star.notes.forEachIndexed { step, note ->
                 val strength = when (i) {
@@ -297,10 +301,16 @@ private class OrbitScene(private val studio: Studio) {
             star.pulse = max(star.low, max(star.mid, star.high))
             val scale = if (i == target) 1.18f else if (i == dragIndex) .76f else if (i == selection) 1.075f else 1f
             star.body.transform.setScaleVector(uniform(scale * (1f + .13f * star.low + .057f * star.mid)))
+            if (i == 0) star.body.transform.setEulerAngles(EulerAngles(-12f, -18f + star.low * 24f, 14f))
+            if (i == 1) star.body.transform.setEulerAngles(EulerAngles(-14f, phase * 360f, -22f))
             star.wave?.transform?.setScaleVector(Vector3(1f, .94f + star.mid * .68f + star.high * .46f, 1f))
-            val visible = i == dragIndex || i == target || (i == selection && !dragging)
-            if (refresh) star.accent.enabled = visible
-            if (visible) star.accent.transform.setScaleVector(uniform(1.025f + .06f * star.high))
+            val chosen = i == dragIndex || i == target || (i == selection && !dragging)
+            val visible = chosen || star.pulse > .26f
+            if (refresh || visible != star.showAccent) {
+                star.accent.enabled = visible
+                star.showAccent = visible
+            }
+            if (visible) star.accent.transform.setScaleVector(uniform(1.027f + .135f * star.pulse))
             val beat = when (i) {
                 s.call -> min(1f, phase * 2)
                 s.reply -> if (forward) 0f else 2 - phase * 2
@@ -367,7 +377,7 @@ private class OrbitScene(private val studio: Studio) {
         if (i < 0 || !studio.ready || studio.page != Page.PLAY) return
         dragIndex = i
         cursor = studio.score.positions[i]
-        pointer = view.convertPosition(cursor.world(), view.localSpatialCoordinateSpace, ViewCoordinateSpace.Global)
+        pointer = view.convertPosition(center + cursor.world() * INSTRUMENT_SCALE, view.localSpatialCoordinateSpace, ViewCoordinateSpace.Global)
         stroke.clear()
         stroke.add(cursor)
     }
@@ -375,7 +385,8 @@ private class OrbitScene(private val studio: Studio) {
     fun drag(delta: Offset3D) {
         if (!dragging) return
         val p = pointer + Vector3(delta.x, delta.y, delta.z)
-        val v = view.convertPosition(p, ViewCoordinateSpace.Global, view.localSpatialCoordinateSpace)
+        val local = view.convertPosition(p, ViewCoordinateSpace.Global, view.localSpatialCoordinateSpace)
+        val v = (local - center) * (1f / INSTRUMENT_SCALE)
         val next = Point((v.x / WIDTH).coerceIn(-1f, 1f), ((v.y - .045f) / HEIGHT).coerceIn(-1f, 1f),
             (v.z / DEPTH).coerceIn(-1f, 1f))
         if (!next.valid()) return

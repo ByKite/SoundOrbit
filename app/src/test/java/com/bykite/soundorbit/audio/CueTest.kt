@@ -41,6 +41,26 @@ class CueTest {
         }
     }
 
+    @Test fun queueSkewWithinOnePrefillIsNotPlaybackDrift() {
+        assertTrue(!clocksDiverged(6924,false,13848))
+        assertTrue(!clocksDiverged(13848,false,13848))
+        assertTrue(clocksDiverged(18000,false,13848))
+        assertTrue(clocksDiverged(241,true,13848))
+    }
+
+    @Test fun callbackBurstsDoNotFreezeOrJumpThePlayhead() {
+        val zero = 14808L
+        var last = 0L
+        for (ms in 0L..12000L step 20) {
+            val queued = ((ms / 144 + 2) * 6912 - zero).coerceAtLeast(0L)
+            val head = estimatedHead(ms * 1_000_000L, zero, queued)
+            assertTrue(head in last..queued)
+            if (ms >= 340L) assertEquals(960L,head-last)
+            last = head
+        }
+        assertEquals(999L,estimatedHead(1_000_000_000L,zero,999L))
+    }
+
     @Test fun tempoChangePreservesPhaseWithinOneSampleAndSameTempoRetainsOrigin() {
         val old = Cue(Part(clip(97, .3f), 10_000L), 10_000L)
         val at = 48_000L * 1800

@@ -16,6 +16,15 @@ import com.pico.spatial.core.ecs.audio.AudioStreamDataCallback
 import com.pico.spatial.core.ecs.audio.AudioStreamPlayerController
 import java.nio.ByteOrder
 
+// A callback is a request for future PCM, not a playback timestamp. Interpolate between bursts.
+internal fun estimatedHead(elapsedNs: Long, zero: Long, queued: Long): Long =
+    (elapsedNs * RATE / 1_000_000_000L - zero).coerceIn(0L, queued)
+
+// The SDK may split one prefill into several unequal callbacks. Only a hardware timestamp
+// measures playback skew. Without one, look for a sustained gap larger than a full prefill.
+internal fun clocksDiverged(spread: Long, stamped: Boolean, prefill: Long): Boolean =
+    spread > if (stamped) RATE / 200L else maxOf(RATE / 50L, prefill)
+
 internal class SpatialOutput(
     private val entities: List<Entity>,
     private val base: Long,
@@ -24,6 +33,7 @@ internal class SpatialOutput(
     private val handler = Handler(Looper.getMainLooper())
     private val streams = Array(3) { Stem(it) }
     private var slowChecks = 0
+    private var prefill = 0L
     private var ticks = 0
     private var mounted = 0
     private var armedAt = 0L
@@ -39,7 +49,6 @@ internal class SpatialOutput(
         @Volatile var zero = Long.MAX_VALUE
         @Volatile var wrote = 0L
         @Volatile var last = 0L
-        @Volatile var block = 0
         @Volatile var late = 0
         @Volatile var nonSilent = 0
         @Volatile var invalid = false
@@ -49,7 +58,7 @@ internal class SpatialOutput(
         val next get() = (wrote - zero).coerceAtLeast(0L)
         val head: Long get() {
             if (zero == Long.MAX_VALUE) return 0
-            if (!stamped) return (next - block).coerceAtLeast(0L)
+            if (!stamped) return estimatedHead(System.nanoTime() - armedAt, zero, next)
             val elapsed = (System.nanoTime() - measuredAt).coerceIn(0L, 700_000_000L)
             return (measured - zero + elapsed * RATE / 1_000_000_000L).coerceIn(0L, next)
         }
@@ -75,7 +84,6 @@ internal class SpatialOutput(
                 }
                 if (signal != 0) nonSilent++
                 if (System.nanoTime() - begin > n * 1_000_000_000L / RATE) late++
-                block = n
                 wrote += n
                 last = begin
             }
@@ -89,7 +97,7 @@ internal class SpatialOutput(
             val age = if (stamp != null) now - stamp.timeNs else Long.MAX_VALUE
             stamped = stamp != null && stamp.framePosition in 0L..wrote && age in -50_000_000L..500_000_000L
             measured = if (stamped && stamp != null) stamp.framePosition + age * RATE / 1_000_000_000L
-                else wrote - block
+                else wrote
         }
     }
 
@@ -134,12 +142,14 @@ internal class SpatialOutput(
         val stamped = streams.all { it.stamped }
         if (!stamped) for (stem in streams) {
             stem.stamped = false
-            stem.measured = stem.wrote - stem.block
+            stem.measured = stem.wrote
         }
         if (streams[0].zero == Long.MAX_VALUE) {
             // All three streams first render silence, then schedule beat one at the same future instant.
             val lead = streams.maxOf { it.wrote - it.measured } + RATE / 50
-            for (stem in streams) stem.zero = stem.measured + lead
+            prefill = streams.maxOf { it.wrote }
+            val start = prefill + RATE / 50
+            for (stem in streams) stem.zero = if (stamped) stem.measured + lead else start
             Log.i("OrbitAudio", "armed stamps=$stamped firstFrames=${streams.map { it.zero }}")
             handler.postDelayed(this, 250)
             return
@@ -147,12 +157,11 @@ internal class SpatialOutput(
         val spread = streams.maxOf { it.measured - it.zero } - streams.minOf { it.measured - it.zero }
         val ms = spread * 1000 / RATE
         val late = streams.sumOf { it.late }
-        status = (if (stamped) "时戳" else "回调") + "差 ${ms}ms · 超时 $late"
+        status = (if (stamped) "时戳差 ${ms}ms" else "无时戳 · 缓冲差 ${ms}ms") + " · 超时 $late"
         if (ticks++ % 20 == 0) Log.i("OrbitAudio", "spatial stamps=$stamped deltaFrames=$spread late=$late " +
             "frames=${streams.map { it.wrote }} nonSilentBlocks=${streams.map { it.nonSilent }}")
-        val limit = if (stamped) RATE / 200 else maxOf(RATE / 50, streams.maxOf { it.block })
-        slowChecks = if (spread > limit) slowChecks + 1 else 0
-        if (slowChecks >= 3) return failed("空间声不同步")
+        slowChecks = if (clocksDiverged(spread, stamped, prefill)) slowChecks + 1 else 0
+        if (slowChecks >= 3) return failed(if (stamped) "空间声不同步" else "空间声缓冲落后")
         handler.postDelayed(this, 250)
     }
 
