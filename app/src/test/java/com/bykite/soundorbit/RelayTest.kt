@@ -39,6 +39,53 @@ class RelayTest {
         assertNull(loop.reroute(score,sources.changing(1,Music.preset(0))))
     }
 
+    @Test fun onlyMusicalBendsInvalidateTheAudioCache() {
+        val s = Score()
+        val raised = s.connecting(0,2,listOf(Point(-.3f,.2f,0f),Point(.3f,.2f,0f)))
+        val lowered = s.connecting(0,2,listOf(Point(-.3f,-.7f,0f),Point(.3f,-.7f,0f)))
+        val nearLine = s.connecting(0,2,listOf(Point(-.3f,-.1f,0f),Point(.3f,-.12f,0f)))
+        assertEquals(1,raised.contour(3))
+        assertEquals(-1,lowered.contour(3))
+        assertEquals(0,raised.copy(style=0).contour(3))
+        val sources = List(3, Music::preset)
+        val loop = Music.render(s,sources)
+        assertNull(loop.reroute(raised,sources))
+        assertNull(loop.reroute(lowered,sources))
+        assertSame(loop.pcm,loop.reroute(nearLine,sources)!!.pcm)
+    }
+
+    @Test fun incrementalMixMatchesFreshRenderAndNeverMutatesPreviousAudio() {
+        val sources = List(3,Music::preset)
+        val s = Score()
+        val original = Music.render(s,sources)
+        val full = original.pcm.map { it.copyOf() }
+        val path = s.connecting(0,2,listOf(Point(-.35f,.6f,0f),Point(.35f,.52f,0f)))
+        val moved = Music.remix(path,sources,original)
+        assertSame(original.pcm[0],moved.pcm[0])
+        assertSame(original.bands[1],moved.bands[1])
+        assertNotSame(original.pcm[2],moved.pcm[2])
+        var previous = moved
+        for (next in listOf(path, path.copy(muted=listOf(true,false,false)),s.copy(solo=1),
+                s.copy(reply=1),s.copy(tone=1),s.copy(style=2),s.copy(gains=listOf(.4f,.8f,1f)))) {
+            val a = Music.remix(next,sources,previous)
+            val b = Music.render(next,sources)
+            for (i in 0..2) {
+                assertTrue(a.pcm[i].contentEquals(b.pcm[i]))
+                assertTrue(a.bands[i].contentEquals(b.bands[i]))
+                assertTrue(original.pcm[i].contentEquals(full[i]))
+            }
+            previous=a
+        }
+    }
+
+    @Test fun tempoResistsOneOutlierAndRejectsImplausibleGestures() {
+        assertEquals(100,tempo(listOf(10L,610L,1210L,2150L)))
+        assertEquals(125,tempo(listOf(0L,480L,960L,1440L)))
+        assertEquals(80,tempo(listOf(0L,750L,1500L,2250L)))
+        assertNull(tempo(listOf(1000L,1100L,1200L,1300L)))
+        assertNull(tempo(listOf(0L,500L,1000L)))
+    }
+
     @Test fun noSelfRelayOrOverlap() {
         val s = Score()
         assertEquals(s,s.connecting(2,2,emptyList()))

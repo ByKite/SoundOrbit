@@ -44,6 +44,37 @@ class VaultTest {
         assertEquals(3, folder.root.listFiles()!!.size)
     }
 
+    @Test fun v1OpensWithOriginalArrangementWithoutChangingUserFile() {
+        vault.save(1, project)
+        val file = folder.root.listFiles()!!.single()
+        val bytes = file.readBytes().toString(Charsets.ISO_8859_1)
+            .replace(",\"style\":1,\"sustain\":false}", "}").toByteArray(Charsets.ISO_8859_1)
+        val buf = ByteBuffer.wrap(bytes)
+        buf.putInt(4, 1)
+        buf.putInt(0, CRC32().apply { update(bytes, 4, bytes.size - 4) }.value.toInt())
+        file.writeBytes(bytes)
+        assertProject(project.copy(score = project.score.copy(style = 0)), vault.load(1))
+        assertArrayEquals(bytes, file.readBytes())
+    }
+
+    @Test fun androidFieldOrderIsIndependentOfJvmDeclarationOrder() {
+        vault.save(0,project)
+        val file = folder.root.listFiles()!!.single()
+        val original = file.readBytes()
+        val pos = original.indexOf('{'.code.toByte())
+        val fields = Gson().toJsonTree(project.score).asJsonObject
+        fields.remove("style")
+        fields.remove("sustain")
+        val android = fields.entrySet().sortedBy { it.key }.joinToString(",", "{", "}") { "\""+it.key+"\":"+it.value }
+        val bytes = original.copyOf(pos) + android.toByteArray()
+        val buf = ByteBuffer.wrap(bytes)
+        buf.putInt(4,1)
+        buf.putInt(0,CRC32().apply { update(bytes,4,bytes.size-4) }.value.toInt())
+        file.writeBytes(bytes)
+        assertProject(project.copy(score=project.score.copy(style=0)),vault.load(0))
+        assertArrayEquals(bytes,file.readBytes())
+    }
+
     @Test fun everyOperationChecksSlot() {
         for (slot in listOf(-1, 4)) {
             assertThrows(IllegalArgumentException::class.java) { vault.save(slot, project) }
@@ -105,7 +136,8 @@ class VaultTest {
             file.writeBytes(bytes)
             assertThrows(IllegalArgumentException::class.java) { vault.load(0) }
         }
-        reject { putInt(4, 2) }
+        reject { putInt(4, 1) }
+        reject { putInt(4, 3) }
         reject { putInt(8, 44_100) }
         reject { put(12, 2) }
         reject { putInt(13, Int.MAX_VALUE) }

@@ -1,6 +1,15 @@
 package com.bykite.soundorbit
 
 import kotlin.math.sqrt
+import kotlin.math.roundToInt
+
+// One long/short interval from an imprecise tap should not set the tempo.
+internal fun tempo(times: List<Long>): Int? {
+    if (times.size != 4) return null
+    val gaps = times.zipWithNext { a, b -> b - a }.sorted()
+    if (gaps.any { it !in 200L..1200L } || gaps[1] !in 460L..780L) return null
+    return (60000.0/gaps[1]).roundToInt().coerceIn(80,125)
+}
 
 fun <T> List<T>.changing(i: Int, v: T) = toMutableList().also { it[i] = v }.toList()
 

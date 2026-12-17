@@ -159,6 +159,7 @@ internal class SpatialOutput(
         val late = streams.sumOf { it.late }
         status = (if (stamped) "时戳差 ${ms}ms" else "无时戳 · 缓冲差 ${ms}ms") + " · 超时 $late"
         if (ticks++ % 20 == 0) Log.i("OrbitAudio", "spatial stamps=$stamped deltaFrames=$spread late=$late " +
+            "timeMs=${android.os.SystemClock.elapsedRealtime()} cpuMs=${android.os.Process.getElapsedCpuTime()} " +
             "frames=${streams.map { it.wrote }} nonSilentBlocks=${streams.map { it.nonSilent }}")
         slowChecks = if (clocksDiverged(spread, stamped, prefill)) slowChecks + 1 else 0
         if (slowChecks >= 3) return failed(if (stamped) "空间声不同步" else "空间声缓冲落后")

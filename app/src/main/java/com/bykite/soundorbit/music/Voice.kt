@@ -110,47 +110,70 @@ internal fun detect(raw: FloatArray, bpm: Int): Take {
     if (count < 4) return empty
     val energy = FloatArray(count)
     val edge = FloatArray(count)
-    var peak = 0f
+    val signal = FloatArray(raw.size)
+    var prev = raw[0]
+    var high = 0f
+    var body = 0f
     for (n in raw.indices) {
         val value = raw[n]
         if (!value.isFinite()) return empty
-        peak = max(peak, abs(value))
+        val change = value - prev
+        prev = value
+        // A gentle DC blocker for playback, a steeper one for measuring knocks above fan rumble.
+        val first = .992f * (high + change)
+        body = .982f * (body + first - high)
+        high = first
+        signal[n] = high
         if (n < count * HOP) {
-            val change = if (n > 0) value - raw[n - 1] else 0f
-            energy[n / HOP] += value * value / HOP
+            energy[n / HOP] += body * body / HOP
             edge[n / HOP] += change * change / HOP
         }
     }
-    if (peak < .004f) return empty
-    fun threshold(x: FloatArray, noiseFactor: Float): Float {
+    fun gate(x: FloatArray, factor: Float): Float {
         val sorted = x.sortedArray()
-        return max(sorted[count / 10] * noiseFactor, max(sorted.last() * .0016f, 1e-6f))
+        // Initial zero-filled mic packets are not representative of room noise.
+        return maxOf(sorted[count / 4] * factor, sorted.last() * .0004f, 6e-9f)
     }
-    val floor = threshold(energy, 4f)
-    val edgeFloor = threshold(edge, 3f)
+    // A 20 ms envelope averages out the 5 ms energy swings of room hum.
+    val envelope = FloatArray(count) { f ->
+        var total = 0f
+        for (j in f until min(f + 4, count)) total += energy[j]
+        total / min(4, count - f)
+    }
+    val floor = gate(envelope, 3.2f)
+    val edgeFloor = gate(edge, 2.6f)
+    if (energy.max() < 6e-9f && edge.max() < 6e-9f) return empty
     fun rises(x: FloatArray, f: Int, gate: Float): Boolean {
         if (x[f] < gate || x[f + 1] < gate) return false
         var before = 0f
         for (j in max(0, f - 4) until f) before += x[j] * .25f
-        return x[f] + x[f + 1] >= before * 6
+        // An isolated cut click after a fading note has no rising first frame.
+        return x[f] > before * 1.45f && x[f] + x[f + 1] >= before * 4.5f
     }
     val onsets = mutableListOf<Int>()
     var last = -15
     for (f in 0 until count - 1) {
-        if (f - last < 15 || !(rises(energy, f, floor) || rises(edge, f, edgeFloor))) continue
+        if (f - last < 15) continue
+        val knock = envelope[f] >= floor && energy[f] >= floor * .6f &&
+            (f < 4 || envelope[f] > envelope[f - 4] * 1.85f)
+        if (!knock && !rises(edge, f, edgeFloor)) continue
         last = f
         onsets += f
     }
-    if (onsets.isEmpty()) {
-        if (pitch(raw) == 0f) return empty
-        onsets += 0
+    val sustained = onsets.isEmpty()
+    if (sustained) {
+        // Constant notes can fill the whole recording and have no isolated attack.
+        val gate = envelope.max() * .12f
+        val first = envelope.indexOfFirst { it >= gate }.coerceAtLeast(0)
+        val start = first * HOP
+        if (pitch(signal.copyOfRange(start, min(start + RATE / 6, signal.size))) == 0f) return empty
+        onsets += first
     }
 
     // A long recording supplies the rhythm, but a single isolated hit becomes the playable sample.
     val hits = MutableList(8) { 0f }
     var strongest = 0f
     var chosen = 0
-    // A quiet glass strike can sit below the preceding ring. Its attack is clearer in the difference signal.
     val weight = if (onsets.all { edge[it] + edge[it + 1] > 4 * edgeFloor }) edge else energy
     for ((i, f) in onsets.withIndex()) {
         val tick = hitCell((f - onsets.first()) * 5L, bpm)
@@ -166,12 +189,26 @@ internal fun detect(raw: FloatArray, bpm: Int): Take {
     if (strongest == 0f) return empty
     val hit = onsets[chosen]
     val start = max(0, hit * HOP - 96)
-    val limit = onsets.getOrNull(chosen + 1)?.let { max(hit + 1, it - 1) } ?: count
-    var stop = limit
-    while (stop > hit + 4 && energy[stop - 1] < floor * .5f) stop--
-    val sample = raw.copyOfRange(start, min(limit, stop + 5) * HOP)
-    val dc = sample.average().toFloat()
-    for (n in sample.indices) sample[n] = (sample[n] - dc) * min(1f, n / 24f)
+    val limit = onsets.getOrNull(chosen + 1)?.let { it - 3 } ?: count
+    // End after sustained quiet instead of retaining unrelated clicks later in the recording.
+    val release = if (sustained) envelope.max() * .04f else floor * .55f
+    var stop = hit + 4
+    for (j in hit + 4 until limit) {
+        if (envelope[j] >= release) stop = j + 1
+        if (j - stop >= 8) break
+    }
+    var sample = signal.copyOfRange(start, min(limit, stop + 5) * HOP)
+    var hz = pitch(sample)
+    if (hz == 0f && sample.size > RATE / 3) {
+        // A hummed note may need a short breath before its first stable period.
+        val steady = sample.copyOfRange(RATE / 16, sample.size)
+        val note = pitch(steady)
+        if (note > 0f) {
+            hz = note
+            sample = steady
+        }
+    }
+    for (n in 0 until min(24, sample.size)) sample[n] *= n / 24f
     normalize(sample)
-    return Take(sample, hits.map { it / sqrt(strongest) }, pitch(sample))
+    return Take(sample, hits.map { it / sqrt(strongest) }, hz)
 }

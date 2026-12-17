@@ -8,7 +8,6 @@ import android.util.Log
 import com.bykite.soundorbit.music.Music
 import com.bykite.soundorbit.music.RATE
 
-private const val BLOCK = 480
 
 internal class StereoOutput(
     private val base: Long,
@@ -23,10 +22,7 @@ internal class StereoOutput(
         private set
     @Volatile override var status = ""
         private set
-    private val left = FloatArray(3)
-    private val right = FloatArray(3)
-    private val dl = FloatArray(3)
-    private val dr = FloatArray(3)
+    private val mixer = StereoMixer()
     private val block = ShortArray(BLOCK * 2)
 
     override fun start(finished: (String?) -> Unit) {
@@ -75,7 +71,7 @@ internal class StereoOutput(
             if (preview != null && heard >= preview.size) break
             if (offset == block.size) {
                 if (preview == null) {
-                    render(getCue() ?: break)
+                    mixer.render(getCue() ?: break, queued, block)
                 } else {
                     for (i in 0 until BLOCK) {
                         val f = queued.toInt() + i
@@ -98,33 +94,6 @@ internal class StereoOutput(
             val n = track.write(block, offset, block.size - offset, AudioTrack.WRITE_NON_BLOCKING)
             check(n >= 0) { "AudioTrack write: $n" }
             if (n == 0) Thread.sleep(2) else offset += n
-        }
-    }
-
-    private fun render(cue: Cue) {
-        val part = cue.part
-        val from = part.index(queued) * 4f / part.frames % 1f
-        val to = part.index(queued + BLOCK) * 4f / part.frames % 1f
-        for (i in 0..2) {
-            val a = part.loop.score.at(i, from)
-            val b = part.loop.score.at(i, to)
-            left[i] = Music.left(a)
-            right[i] = Music.right(a)
-            dl[i] = (Music.left(b) - left[i]) / BLOCK
-            dr[i] = (Music.right(b) - right[i]) / BLOCK
-        }
-        for (f in 0 until BLOCK) {
-            var l = 0f
-            var r = 0f
-            for (i in 0..2) {
-                val x = cue.sample(i, queued + f)
-                l += x * left[i]
-                r += x * right[i]
-                left[i] += dl[i]
-                right[i] += dr[i]
-            }
-            block[2 * f] = Music.mix16(l)
-            block[2 * f + 1] = Music.mix16(r)
         }
     }
 }

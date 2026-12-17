@@ -19,12 +19,14 @@ data class Score(
     val bpm: Int = 100,
     val path: List<Point> = emptyList(),
     val positions: List<Point> = listOf(Point(-.60f,-.18f,0f), Point(0f,.42f,-.16f), Point(.60f,-.08f,.10f)),
-    val tone: Int = 0
+    val tone: Int = 0,
+    val style: Int = 1,
+    val sustain: Boolean = false
 ) {
     val frames: Int get() = (48000.0 * 60 * 16 / bpm).roundToInt()
 
     fun valid() = call in 0..2 && reply in 0..2 && call != reply &&
-        bpm in 80..125 && tone in -1..1 && solo in -1..2 &&
+        bpm in 80..125 && tone in -1..1 && solo in -1..2 && style in 0..2 &&
         hits.size == 8 && hits.all { it in 0f..1f } &&
         gains.size == 3 && gains.all { it in 0f..1.25f } && muted.size == 3 &&
         positions.size == 3 && positions.all(Point::valid) &&
@@ -42,6 +44,19 @@ data class Score(
         val p = positions[call].mix(positions[reply], t)
         val arc = sin(PI*t).toFloat()
         return Point(p.x, (p.y - .19f*arc).coerceAtLeast(-1f), (p.z+.22f*arc).coerceAtMost(1f))
+    }
+
+    // Read the return trip at the centre of each sixteenth. Subtract the straight
+    // chord so simply moving either star does not transpose an existing drawing.
+    fun contour(step: Int): Int {
+        if (path.isEmpty() || style == 0) return 0
+        val t = 1f - (step + .5f) / 8f
+        val bend = route(t).y - positions[call].mix(positions[reply],t).y
+        return when {
+            bend > .12f -> 1
+            bend < -.12f -> -1
+            else -> 0
+        }
     }
 
     // Keep the silent half at the home position, so a new attack starts at the star.
@@ -65,9 +80,21 @@ data class Loop(
     val pcm: List<FloatArray>, val score: Score, val bands: List<FloatArray>,
     private val sources: List<FloatArray> = emptyList()
 ) {
-    // Panning follows the path at playback or export. Positions do not change the dry stems.
+    internal fun reusable(i: Int, next: Score, samples: List<FloatArray>): Boolean {
+        val a = score
+        if (sources.getOrNull(i) !== samples[i] || a.bpm != next.bpm || a.tone != next.tone ||
+            a.style != next.style || a.sustain != next.sustain || a.hits != next.hits || a.gains[i] != next.gains[i]) return false
+        if ((a.call == i) != (next.call == i) || (a.reply == i) != (next.reply == i)) return false
+        fun silent(s: Score) = s.muted[i] || s.solo >= 0 && s.solo != i
+        if (silent(a) != silent(next)) return false
+        return i != a.reply || a.hits.indices.none { a.hits[it] > 0 && a.contour(it) != next.contour(it) }
+    }
+
+    // Reuse stems when a spatial edit leaves all sounding pitches untouched.
     fun reroute(next: Score, samples: List<FloatArray>): Loop? {
         if (sources != samples || score.copy(path=next.path,positions=next.positions) != next) return null
-        return if (next == score) this else copy(score=next)
+        if (next == score) return this
+        if (score.hits.indices.any { score.hits[it] > 0 && score.contour(it) != next.contour(it) }) return null
+        return copy(score=next)
     }
 }

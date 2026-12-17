@@ -24,8 +24,10 @@ internal class Part(val loop: Loop, val origin: Long) {
 }
 
 internal class Cue(val part: Part, val at: Long, val previous: Part? = null) {
+    fun audible(time: Long) = if (time < at && previous != null) previous else part
+
     fun swap(loop: Loop, time: Long, live: Boolean): Cue {
-        val old = if (time < at && previous != null) previous else part
+        val old = audible(time)
         val origin = if (old.loop.score.bpm == loop.score.bpm) old.origin
             else time - old.index(time).toLong() * loop.score.frames / old.frames
         return Cue(Part(loop, origin), time, if (live) old else null)
@@ -65,7 +67,11 @@ class OrbitAudio(private val onFailure: (String) -> Unit) {
         spatial && stars.size == 3 -> "空间声"
         else -> "立体声"
     }
-    val frame: Int get() = cue?.part?.index(if (playing) output?.heard ?: parked else parked) ?: 0
+    internal fun audible(time: Long) = cue?.audible(time)
+    val frame: Int get() {
+        val now = head
+        return audible(now)?.index(now) ?: 0
+    }
     val diagnostic: String get() = reason + (output?.status ?: "")
 
     fun attach(entities: List<Entity>) {
@@ -81,13 +87,27 @@ class OrbitAudio(private val onFailure: (String) -> Unit) {
         if (playing) route()
     }
 
+    private var capture: Performance? = null
+    internal val head get() = if (playing) output?.heard ?: parked else parked
+
+    internal fun startPerformance(): Performance? {
+        if (!playing) return null
+        val take = Performance(head, cue ?: return null)
+        capture = take
+        return take
+    }
+
+    internal fun endPerformance() { capture = null }
+
     fun play(loop: Loop) {
         require(loop.pcm.size == 3 && loop.pcm.all { it.size == loop.score.frames && it.isNotEmpty() })
         if (!playing) stopOutput()
         val old = cue
         if (old?.part?.loop !== loop) {
             val switch = if (playing) (output?.queued ?: parked) + 240 else parked
-            cue = old?.swap(loop, switch, playing) ?: Cue(Part(loop, switch), switch)
+            val next = old?.swap(loop, switch, playing) ?: Cue(Part(loop, switch), switch)
+            capture?.schedule(next)
+            cue = next
         }
         if (!playing) {
             playing = true

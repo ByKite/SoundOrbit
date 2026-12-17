@@ -1,6 +1,7 @@
 package com.bykite.soundorbit
 
 import com.google.gson.Gson
+import com.google.gson.JsonParser
 import java.io.DataInputStream
 import java.io.File
 import java.nio.ByteBuffer
@@ -66,7 +67,9 @@ class Vault(private val dir: File) {
             ByteArray(size.toInt()).also { DataInputStream(input).readFully(it) }
         }
         val data = ByteBuffer.wrap(bytes)
-        require(data.int == checksum(bytes) && data.int == VERSION && data.int == RATE)
+        require(data.int == checksum(bytes))
+        val version = data.int
+        require(version in 1..VERSION && data.int == RATE)
         val recorded = mutableListOf<Boolean>()
         val samples = List(3) {
             val flag = data.get().toInt()
@@ -78,9 +81,18 @@ class Vault(private val dir: File) {
         }
         require(data.remaining() in 1..MAX_JSON)
         val json = String(bytes, data.position(), data.remaining(), Charsets.UTF_8)
-        val score = gson.fromJson(json, Score::class.java)
-        // Gson otherwise fills missing fields from Score's default constructor.
-        require(encode(score) == json)
+        val fields = JsonParser.parseString(json).asJsonObject
+        require(gson.toJson(fields) == json)
+        val decoded = gson.fromJson(fields, Score::class.java)
+        val score = if (version == 1) decoded.copy(style = 0, sustain = false) else decoded
+        // ART and the JVM can enumerate fields in different orders. Compare by name
+        // after validating the strict wire representation and the domain constraints.
+        val expected = JsonParser.parseString(encode(score)).asJsonObject
+        if (version == 1) {
+            expected.remove("style")
+            expected.remove("sustain")
+        }
+        require(expected == fields)
         return Project(score, samples, recorded)
     }
 
@@ -101,7 +113,7 @@ class Vault(private val dir: File) {
     }
 
     private companion object {
-        const val VERSION = 1
+        const val VERSION = 2
         const val RATE = 48_000
         const val MAX_FRAMES = RATE * 3
         const val MAX_JSON = 8192

@@ -16,10 +16,14 @@ object Music {
         return detect(raw, bpm)
     }
 
-    fun render(score: Score, samples: List<FloatArray>): Loop {
+    fun render(score: Score, samples: List<FloatArray>): Loop = remix(score, samples, null)
+
+    internal fun remix(score: Score, samples: List<FloatArray>, previous: Loop?): Loop {
         require(score.valid() && samples.size == 3)
-        val pcm = List(3) { FloatArray(score.frames) }
+        val reuse = BooleanArray(3) { previous?.reusable(it,score,samples) == true }
+        val pcm = List(3) { if (reuse[it]) previous!!.pcm[it] else FloatArray(score.frames) }
         val meters = List(3) { track ->
+            if (reuse[track]) return@List previous!!.bands[track]
             val x = samples[track]
             val gain = score.gains[track]
             val muted = score.muted[track] || score.solo >= 0 && score.solo != track
@@ -28,7 +32,9 @@ object Music {
             } else {
                 require(x.size <= RATE * 3 && x.all { it.isFinite() })
                 val stem = pcm[track]
-                arrange(score, track, x, stem)
+                val source = if (score.sustain) sustain(x, pitch(x)) else x
+                if (score.style == 0) arrange(score, track, source, stem)
+                else arrangeSession(score, track, source, stem)
                 for (n in stem.indices) {
                     val y = stem[n] * gain * 1.54f
                     stem[n] = y / sqrt(1f + y * y)
@@ -49,14 +55,19 @@ object Music {
         return pcm16(if (excess <= 0f) x else sign(x) * (.98f - .01f / (.10f + excess)))
     }
 
-    fun wav(loop: Loop, out: OutputStream) {
-        val frames = loop.score.frames
-        val bytes = ByteBuffer.allocate(480 * 4).order(ByteOrder.LITTLE_ENDIAN)
+    internal fun wavHeader(out: OutputStream, frames: Int) {
+        val bytes = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
         bytes.putInt(0x46464952).putInt(36 + frames * 4).putInt(0x45564157)
         bytes.putInt(0x20746d66).putInt(16).putShort(1).putShort(2)
         bytes.putInt(RATE).putInt(RATE * 4).putShort(4).putShort(16)
         bytes.putInt(0x61746164).putInt(frames * 4)
         out.write(bytes.array(), 0, bytes.position())
+    }
+
+    fun wav(loop: Loop, out: OutputStream) {
+        val frames = loop.score.frames
+        wavHeader(out, frames)
+        val bytes = ByteBuffer.allocate(480 * 4).order(ByteOrder.LITTLE_ENDIAN)
         val l = FloatArray(3)
         val r = FloatArray(3)
         val dl = FloatArray(3)
@@ -160,10 +171,10 @@ private fun arrange(s: Score, track: Int, x: FloatArray, stem: FloatArray) {
     }
 }
 
-private fun play(sample: FloatArray, output: FloatArray, start: Int, gain: Float,
-                 rate: Double, seconds: Double, cutoff: Int) {
+internal fun play(sample: FloatArray, output: FloatArray, start: Int, gain: Float,
+                 rate: Double, seconds: Double, cutoff: Int, release: Int = 1200) {
     val size = min((RATE * seconds).toInt(), ((sample.size - 1) / rate).toInt())
-    val fade = min(size / 4, 1200).coerceAtLeast(1)
+    val fade = min(size / 4, release).coerceAtLeast(1)
     val a = (1 - exp(-2 * PI * cutoff / RATE)).toFloat()
     var lo = 0f
     var filtered = 0f

@@ -33,10 +33,11 @@ private const val INSTRUMENT_SCALE = 1.17f
 private val center = Vector3(0f,-.055f,.158f)
 private fun uniform(s: Float) = Vector3(s, s, s)
 private fun rgb(r: Float, g: Float, b: Float) = Color4(r, g, b, 1f)
-private val amber = rgb(1f, .55f, .18f)
-private val pearl = rgb(1f, .88f, .73f)
-private val mint = rgb(.33f, .94f, .93f)
+private val amber = rgb(1f, .49f, .105f)
+private val pearl = rgb(1f, .79f, .66f)
+private val mint = rgb(.145f, .98f, .93f)
 private val palette = listOf(amber, pearl, mint)
+private val glints = listOf(rgb(1f, .82f, .42f), rgb(1f, .96f, .85f), rgb(.61f, 1f, 1f))
 private val Entity.transform get() = components.get<TransformComponent>()!!
 
 @Composable
@@ -102,6 +103,7 @@ private class OrbitScene(private val studio: Studio) {
     private var previous: Score? = null
     private var previousLoop: Loop? = null
     private var selection = -1
+    private var focused = false
     // A restored window can attach before the outgoing composition is disposed.
     private val binding = Any()
     private companion object { var owner: Any? = null }
@@ -129,10 +131,12 @@ private class OrbitScene(private val studio: Studio) {
                 }
             }
 
-    private fun luminous(color: Color4) = UnlitMaterial.create(BlendingMode.OPAQUE).keep().apply {
-        setBaseColor(color)
-        setCullingMode(MaterialCullingMode.NONE)
-    }
+    private fun luminous(color: Color4, fade: Boolean = false) =
+        UnlitMaterial.create(if (fade) BlendingMode.TRANSPARENT else BlendingMode.OPAQUE).keep().apply {
+            setBaseColor(color)
+            setCullingMode(MaterialCullingMode.NONE)
+            if (fade) setDepthWrite(false)
+        }
 
     private fun add(obj: Entity = Entity(), parent: Entity? = null, position: Vector3 = uniform(0f),
                     size: Float = 1f, angle: EulerAngles = EulerAngles(0f, 0f, 0f)): Entity {
@@ -156,11 +160,20 @@ private class OrbitScene(private val studio: Studio) {
         val notes: List<Entity>,
         val wave: Entity?,
         val accent: Entity,
+        val gem: Entity,
+        val spectrum: MeshResource,
+        val corona: Entity,
+        val echo: Entity,
+        val echoTint: UnlitMaterial,
         var low: Float = 0f,
         var mid: Float = 0f,
         var high: Float = 0f,
         var pulse: Float = 0f,
         var showAccent: Boolean = false,
+        var attackFrame: Int = -1,
+        var attackPower: Float = 0f,
+        var showEcho: Boolean = false,
+        var active: Boolean = true,
     )
 
     fun create(content: SpatialViewContent) {
@@ -174,44 +187,69 @@ private class OrbitScene(private val studio: Studio) {
             .components.set(DirectionalLightComponent(rgb(.78f, .92f, 1f), 1.14f, false))
         add(position = Vector3(.38f, .44f, -.46f))
             .components.set(PointLightComponent(rgb(.87f, .96f, 1f), .88f, 1.8f))
-        val brass = ceramic(rgb(.98f, .59f, .23f), .58f, .21f, rgb(.13f, .042f, .009f))
-        val china = ceramic(rgb(.98f, .88f, .81f), .15f, .23f, rgb(.15f, .13f, .11f))
-        val glass = ceramic(rgb(.19f, .68f, .75f), .29f, .12f, rgb(.012f, .11f, .15f), .37f)
-        val frost = ceramic(rgb(.8f, .98f, 1f), .3f, .18f, rgb(.36f, .55f, .57f))
+        val gold = ceramic(rgb(.98f, .51f, .106f), .69f, .20f, rgb(.105f, .028f, .002f))
+        val bronze = ceramic(rgb(.21f, .054f, .012f), .65f, .28f, rgb(.023f, .003f, .001f))
+        val china = ceramic(rgb(1f, .90f, .81f), .09f, .24f, rgb(.17f, .13f, .11f))
+        val coral = ceramic(rgb(.94f, .25f, .16f), .47f, .24f, rgb(.115f, .015f, .012f))
+        val glass = ceramic(rgb(.15f, .68f, .75f), .25f, .12f, rgb(.005f, .09f, .12f), .31f)
+        val teal = ceramic(rgb(.016f, .46f, .51f), .68f, .16f, rgb(.001f, .046f, .068f))
+        val gems = listOf(
+            ceramic(rgb(.94f, .21f, .012f), .56f, .13f, rgb(.13f, .016f, .001f)),
+            ceramic(rgb(.76f, .048f, .052f), .46f, .15f, rgb(.15f, .008f, .003f)),
+            ceramic(rgb(.015f, .185f, .30f), .60f, .12f, rgb(.002f, .023f, .043f)),
+        )
         val bead = MeshResource.createSphere(.01f).keep()
+        val cut = mesh(brilliant())
+        val echo = mesh(echoWave())
         val hot = luminous(rgb(1f, .96f, .86f))
         val score = studio.score
         val instrument = add(position = center, size = INSTRUMENT_SCALE)
         for (i in 0..2) {
             val home = add(parent = instrument, position = score.positions[i].world()).apply { pickable(.094f) }
             val body = add(parent = home)
+            val rim = luminous(glints[i])
+            val gem = add(ModelEntity(cut, gems[i]), body,
+                position = Vector3(0f, 0f, if (i == 1) .018f else 0f))
+            add(ModelEntity(cut, rim), gem, Vector3(0f, 0f, .024f), .29f)
             val wave = when (i) {
                 0 -> {
-                    add(ModelEntity(mesh(brass()), brass), body)
+                    add(ModelEntity(mesh(brass()), gold), body)
+                    add(ModelEntity(mesh(engraving()), bronze), body)
+                    add(ModelEntity(mesh(goldLip()), rim), body)
                     null
                 }
                 1 -> {
-                    add(ModelEntity(mesh(porcelain()), china), body)
+                    val shell = mesh(porcelain())
+                    add(ModelEntity(shell, coral), body, Vector3(0f, 0f, -.041f), .88f,
+                        EulerAngles(0f, 0f, -34.2f))
+                    add(ModelEntity(shell, china), body)
+                    add(ModelEntity(mesh(blushLip()), coral), body)
                     null
                 }
                 else -> {
                     add(ModelEntity(MeshResource.createSphere(.086f).keep(), glass), body)
-                    add(ModelEntity(mesh(glassRim()), frost), body)
+                    add(ModelEntity(mesh(glassRim()), rim), body)
+                    add(ModelEntity(mesh(resonator()), teal), body)
                     add(ModelEntity(mesh(waveCore()), luminous(mint)), body)
                 }
             }
-            val ring = luminous(pearl)
-            val orbitMesh = mesh(dial(i))
-            add(ModelEntity(orbitMesh, ring), home)
-            val accent = add(ModelEntity(orbitMesh, hot), home, size = 1.035f)
-            val note = ceramic(palette[i], .27f, .20f, when (i) {
-                0 -> rgb(.52f, .22f, .048f)
-                1 -> rgb(.48f, .37f, .26f)
-                else -> rgb(.15f, .57f, .60f)
+            val ring = luminous(palette[i])
+            val track = mesh(inlay(i))
+            add(ModelEntity(mesh(dial(i)), gems[i]), home)
+            add(ModelEntity(track, ring), home)
+            val accent = add(ModelEntity(track, hot), home, size = 1.035f)
+            val spectrum = mesh(spectrumDial(i, studio.loop))
+            val corona = add(ModelEntity(spectrum, ring), home)
+            val echoTint = luminous(glints[i], fade = true)
+            val front = add(ModelEntity(echo, echoTint), home).apply { enabled = false }
+            val note = ceramic(palette[i], .28f, .17f, when (i) {
+                0 -> rgb(.48f, .18f, .025f)
+                1 -> rgb(.46f, .29f, .22f)
+                else -> rgb(.08f, .46f, .51f)
             })
             val pearls = List(8) { step -> add(ModelEntity(bead, note), home, orbit(i, step / 8f)) }
             val head = add(ModelEntity(bead, hot), home)
-            stars.add(Star(home, body, ring, head, pearls, wave, accent))
+            stars.add(Star(home, body, ring, head, pearls, wave, accent, gem, spectrum, corona, front, echoTint))
             voices.add(add(parent = instrument, position = score.positions[i].world()))
         }
         repeat(8) { pins.add(add(parent = instrument).apply { pickable(.021f) }) }
@@ -238,19 +276,27 @@ private class OrbitScene(private val studio: Studio) {
         }
         stars.forEachIndexed { i, star ->
             val active = !s.muted[i] && (s.solo < 0 || s.solo == i) && s.gains[i] > 0f
+            star.active = active
+            if (old != null && loop?.bands?.get(i) !== previousLoop?.bands?.get(i)) {
+                star.attackFrame = -1
+                star.low = 0f; star.mid = 0f; star.high = 0f; star.pulse = 0f
+                try {
+                    star.corona.enabled = star.spectrum.replaceWithMeshModel(spectrumDial(i, loop), bounds)
+                } catch (e: Exception) {
+                    star.corona.enabled = false
+                    Log.w(TAG, "Spectrum update failed", e)
+                }
+            }
             star.home.transform.setPosition(s.positions[i].world())
-            star.ring.setBaseColor(when {
-                !active -> rgb(.27f, .26f, .25f)
-                i == studio.selected -> palette[i]
-                else -> palette[i]
-            })
+            star.ring.setBaseColor(if (active) palette[i] else rgb(.27f, .26f, .25f))
+            star.echoTint.setBaseColor(if (s.style == 2) palette[i] else glints[i])
             star.notes.forEachIndexed { step, note ->
                 val strength = when (i) {
                     s.call -> s.hits[step]
                     s.reply -> s.hits[(8 - step) % 8]
                     else -> if (step % 2 == 0) .38f else 0f
                 }
-                note.transform.setScaleVector(uniform(if (active) .26f + strength * .96f else .23f))
+                note.transform.setScaleVector(uniform(if (active) .37f + strength * .96f else .23f))
             }
         }
         pins.forEachIndexed { step, pin ->
@@ -259,6 +305,31 @@ private class OrbitScene(private val studio: Studio) {
         previous = s
         previousLoop = loop
         selection = studio.selected
+        focused = studio.focusMode
+    }
+
+    // The playback frame is the only clock, including at the end of bar four.
+    private fun echo(star: Star, playing: Boolean, frame: Int, frames: Int, rise: Float, style: Int) {
+        if (!playing || !star.active) star.attackFrame = -1
+        var age = if (star.attackFrame < 0) frames else (frame - star.attackFrame + frames) % frames
+        if (playing && star.active && rise > .105f && star.pulse > .18f && age > 5760) {
+            star.attackFrame = frame
+            star.attackPower = star.pulse
+            age = 0
+        }
+        val decay = when (style) { 0 -> 11520; 1 -> 17280; else -> 23040 }
+        val visible = age < decay
+        if (!visible) star.attackFrame = -1
+        if (visible != star.showEcho) {
+            star.echo.enabled = visible
+            star.showEcho = visible
+        }
+        if (visible) {
+            val remaining = 1f - age.toFloat() / decay
+            val range = (if (focused) 1.30f else .90f) * (.57f + .43f * star.attackPower)
+            star.echo.transform.setScaleVector(uniform(1f + range * (1f - remaining * remaining)))
+            star.echoTint.setOpacity(remaining * (.40f + .51f * star.attackPower))
+        }
     }
 
     private var lastFrame = -1
@@ -269,18 +340,22 @@ private class OrbitScene(private val studio: Studio) {
 
     fun render() {
         if (stars.size != 3 || !stars.first().home.valid) return
-        val s = studio.score
+        val now = studio.audio.head
+        val part = if (studio.playing && !studio.previewing) studio.audio.audible(now) else null
+        val loop = part?.loop ?: studio.loop
+        val s = part?.loop?.score ?: studio.score
         if (dragging && (previous != s || studio.page != Page.PLAY)) release(false)
-        val loop = studio.loop
-        val changed = s != previous || loop !== previousLoop || selection != studio.selected
+        val changed = s != previous || loop !== previousLoop || selection != studio.selected ||
+            focused != studio.focusMode
         if (changed) restyle(s, loop)
-        val playing = studio.playing && loop != null
-        val frame = if (playing) studio.audio.frame else 0
+        val playing = part != null
+        val frame = part?.index(now) ?: 0
         if (!changed && idle && !playing && !dragging) return
         if (!changed && playing && frame == lastFrame && !dragging) return
         lastFrame = if (playing) frame else -1
         idle = !playing && !dragging
-        val phase = (frame.toDouble() * 4 / (loop?.score?.frames ?: s.frames) % 1).toFloat()
+        val frames = loop?.score?.frames ?: s.frames
+        val phase = (frame.toDouble() * 4 / frames % 1).toFloat()
         val forward = phase < .5f
         val speaker = if (forward) s.call else s.reply
         val activeSpeaker = if (playing) speaker else -1
@@ -290,34 +365,43 @@ private class OrbitScene(private val studio: Studio) {
             val spectrum = loop?.bands?.get(i)
             val bin = frame / 480 * 3
             fun level(offset: Int, prior: Float): Float {
-                if (!playing || spectrum == null) return 0f
+                if (!playing || !star.active || spectrum == null) return 0f
                 val now = spectrum.getOrNull(bin + offset) ?: 0f
                 val last = spectrum.getOrNull(bin + offset - 3) ?: 0f
                 return max(max(now, last), prior * .80f)
             }
+            val previousPower = star.pulse
             star.low = level(0, star.low)
             star.mid = level(1, star.mid)
             star.high = level(2, star.high)
             star.pulse = max(star.low, max(star.mid, star.high))
+            echo(star, playing, frame, frames, star.pulse - previousPower, s.style)
             val scale = if (i == target) 1.18f else if (i == dragIndex) .76f else if (i == selection) 1.075f else 1f
-            star.body.transform.setScaleVector(uniform(scale * (1f + .13f * star.low + .057f * star.mid)))
-            if (i == 0) star.body.transform.setEulerAngles(EulerAngles(-12f, -18f + star.low * 24f, 14f))
-            if (i == 1) star.body.transform.setEulerAngles(EulerAngles(-14f, phase * 360f, -22f))
-            star.wave?.transform?.setScaleVector(Vector3(1f, .94f + star.mid * .68f + star.high * .46f, 1f))
+            val turn = if (star.active) frame * 360f / frames else 0f
+            star.body.transform.setScaleVector(uniform(scale * (1f + .065f * star.low + .036f * star.mid)))
+            star.body.transform.setEulerAngles(when (i) {
+                0 -> EulerAngles(-6f + star.mid * 12f, -7f + star.low * 24f, turn + 8f)
+                1 -> EulerAngles(-9f - star.mid * 11f, 7f, -turn - 17f)
+                else -> EulerAngles(0f, 9f * star.low, 6f * star.high)
+            })
+            star.gem.transform.setEulerAngles(EulerAngles(8f - 26f * star.mid, -16f + 26f * star.low, -turn))
+            star.gem.transform.setScaleVector(uniform(.95f + .22f * star.pulse))
+            star.wave?.transform?.setScaleVector(Vector3(1f, .94f + star.mid * .59f + star.high * .45f, 1f))
+            star.corona.transform.setScaleVector(uniform(1f + (if (focused) .087f else .04f) * star.high))
             val chosen = i == dragIndex || i == target || (i == selection && !dragging)
-            val visible = chosen || star.pulse > .26f
+            val visible = chosen
             if (refresh || visible != star.showAccent) {
                 star.accent.enabled = visible
                 star.showAccent = visible
             }
-            if (visible) star.accent.transform.setScaleVector(uniform(1.027f + .135f * star.pulse))
+            if (visible) star.accent.transform.setScaleVector(uniform(1.035f + .018f * star.pulse))
             val beat = when (i) {
                 s.call -> min(1f, phase * 2)
                 s.reply -> if (forward) 0f else 2 - phase * 2
                 else -> phase
             }
-            val lit = playing && (i == speaker || i != s.call && i != s.reply) &&
-                !s.muted[i] && (s.solo < 0 || s.solo == i) && s.gains[i] > 0f && s.hits.any { it > 0f }
+            val lit = playing && star.active && (i == speaker || i != s.call && i != s.reply) &&
+                s.hits.any { it > 0f }
             if (refresh) star.satellite.enabled = lit
             if (lit) {
                 star.satellite.transform.setPosition(orbit(i, beat))
